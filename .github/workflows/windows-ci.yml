@@ -1,0 +1,46 @@
+name: Windows 构建与测试
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: 安装前端依赖
+        run: npm ci
+
+      - name: 测试 Rust 核心
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: 构建桌面程序
+        run: npm run tauri -- build --no-bundle --ci
+
+      - name: 构建切片 Worker
+        run: cargo build --locked --release --manifest-path src-tauri/Cargo.toml --bin gear-tiler-worker
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: gear-tiler-windows-binaries
+          path: |
+            src-tauri/target/release/gear-3dtiler.exe
+            src-tauri/target/release/gear-tiler-worker.exe
+          if-no-files-found: error
+          retention-days: 14

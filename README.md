@@ -77,7 +77,7 @@ powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -SkipBuild 
 
 备用构建输出位于 `release/Gear3DTiler-<版本>-win-x64-setup.exe`。便携版可在已安装 WebView2 的 Windows 上解压使用。
 
-GitHub Actions 工作流 `.github/workflows/windows-build.yml` 可手动触发，也可在推送 `v*` 标签时触发。它使用带 `gear-tiler` 标签的 Windows x64 自托管运行器，因为 GDAL、3dtiles 和 Obj2Tiles 运行时目前来自本地工具目录。运行器需安装 Rust、Visual Studio C++ 构建工具、NSIS，并配置以下环境变量。
+GitHub 托管的 Windows 运行器会通过 `.github/workflows/windows-ci.yml` 构建和测试程序，并上传主程序与 Worker 二进制文件。完整离线安装包工作流 `.github/workflows/windows-build.yml` 可手动触发，也可在推送 `v*` 标签时触发。它使用带 `gear-tiler` 标签的 Windows x64 自托管运行器，因为 GDAL、3dtiles 和 Obj2Tiles 运行时目前来自本地工具目录。运行器需安装 Rust、Visual Studio C++ 构建工具、NSIS，并配置以下环境变量。
 
 - `GEAR_GDAL_DIR` 指向完整的 GDAL Windows 运行时目录。
 - `GEAR_3DTILES_DIR` 指向包含 `_3dtile.exe` 和依赖的目录。
@@ -85,4 +85,3 @@ GitHub Actions 工作流 `.github/workflows/windows-build.yml` 可手动触发�
 - `GEAR_WEBVIEW_INSTALLER` 指向 Microsoft 签名的 WebView2 x64 离线安装器。
 
 工作流完成后可在 Actions 运行记录中下载安装包制品。
-
