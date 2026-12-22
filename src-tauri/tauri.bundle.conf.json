@@ -1,0 +1,20 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
+    "externalBin": ["runtime/gear-tiler-worker"],
+    "resources": {
+      "runtime/gdal/": "gdal/",
+      "runtime/3dtiles/": "engines/3dtiles/",
+      "runtime/obj2tiles/": "engines/obj2tiles/",
+      "runtime/vcruntime140.dll": "vcruntime140.dll",
+      "runtime/vcruntime140_1.dll": "vcruntime140_1.dll",
+      "runtime/msvcp140.dll": "msvcp140.dll"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "offlineInstaller", "silent": true },
+      "nsis": { "installMode": "currentUser", "languages": ["SimpChinese", "English"] }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Gear 3D Tiler",
+  "version": "0.1.2",
+  "identifier": "com.gear.tiler",
+  "build": { "beforeDevCommand": "npm run dev", "devUrl": "http://localhost:1420", "beforeBuildCommand": "npm run build", "frontendDist": "../dist" },
+  "app": { "windows": [{ "title": "Gear 3D Tiler", "width": 1280, "height": 800, "minWidth": 900, "minHeight": 630 }], "security": { "csp": null } },
+  "bundle": { "active": false }
+}

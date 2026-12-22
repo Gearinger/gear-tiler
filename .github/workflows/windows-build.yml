@@ -1,0 +1,61 @@
+name: Windows 离线客户端构建
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: [self-hosted, Windows, X64, gear-tiler]
+    timeout-minutes: 120
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: 安装前端依赖
+        run: npm ci
+
+      - name: 检查运行时和工具
+        shell: pwsh
+        run: |
+          $required = @(
+            "$env:GEAR_GDAL_DIR\ogr2ogr.exe",
+            "$env:GEAR_GDAL_DIR\gdalwarp.exe",
+            "$env:GEAR_GDAL_DIR\sqlite3.exe",
+            "$env:GEAR_3DTILES_DIR\_3dtile.exe",
+            "$env:GEAR_OBJ2TILES_DIR\Obj2Tiles.exe",
+            "$env:GEAR_WEBVIEW_INSTALLER"
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing required runtime: $file" }
+          }
+          if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw 'Rust cargo is required on the runner.' }
+          $nsis = Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe'
+          if (-not (Test-Path -LiteralPath $nsis) -and -not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) { throw 'NSIS is required on the runner.' }
+
+      - name: 运行 Rust 测试
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: 构建离线安装包
+        shell: pwsh
+        run: |
+          ./scripts/package-windows.ps1 -GdalDirectory $env:GEAR_GDAL_DIR -TilesDirectory $env:GEAR_3DTILES_DIR -Obj2TilesDirectory $env:GEAR_OBJ2TILES_DIR -UseCachedNsis -WebViewInstaller $env:GEAR_WEBVIEW_INSTALLER
+
+      - name: 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: gear-3dtiler-windows-x64
+          path: release/*-win-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 14
