@@ -13,7 +13,10 @@ export async function renderMap2d(props: {url:string;kind:string;format:string},
       let bounds: [number,number,number,number] | undefined;
       function location(metadata:any) {
         const value=typeof metadata.bounds==='string'?metadata.bounds.split(',').map(Number):metadata.bounds;
-        if(Array.isArray(value)&&value.length===4&&value.every(Number.isFinite)) bounds=value as [number,number,number,number];
+        if (Array.isArray(value) && value.length === 4 && value.every(Number.isFinite)
+            && value[0] < value[2] && value[1] < value[3]) {
+          bounds = value as [number,number,number,number];
+        }
         const point=typeof metadata.center==='string'?metadata.center.split(',').map(Number):metadata.center;
         if(Array.isArray(point)&&point.length>=2&&point.every(Number.isFinite)){center=[point[0],point[1]];zoom=point[2]||zoom;}
       }
@@ -45,6 +48,7 @@ export async function renderMap2d(props: {url:string;kind:string;format:string},
         }
       }
       if (!isCurrent()) return;
+      if (bounds && !source.url) source.bounds = bounds;
       const map=new ml.Map({container,center,zoom,style:{version:8,sources:{basemap:{type:'raster',tiles:[basemapUrl],tileSize:256,minzoom:0,maxzoom:5,attribution:'NASA Blue Marble (2004)'},data:source},layers:[{id:'background',type:'background',paint:{'background-color':'#172a35'}},{id:'basemap',type:'raster',source:'basemap'},...layers]}});
       setMap(map);
       map.on('error', event => console.error('二维预览加载失败', event.error));
