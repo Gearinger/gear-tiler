@@ -19,7 +19,15 @@ fn main() {
                 }
             }
         }
-        [command, kind, input, output, format] if command == "tile" => {
+        [command, kind, input, output, format, options @ ..] if command == "tile" => {
+            let crs = match options {
+                [] => None,
+                [flag, value] if flag == "--crs" && !value.trim().is_empty() => Some(value.clone()),
+                _ => {
+                    eprintln!("请使用 --crs <源坐标系或 ENU 参数>");
+                    std::process::exit(2);
+                }
+            };
             let spec = JobSpec {
                 kind: kind.clone(),
                 input: input.clone(),
@@ -27,7 +35,7 @@ fn main() {
                 format: format.clone(),
                 min_zoom: 0,
                 max_zoom: 5,
-                crs: None,
+                crs,
                 raster_bands: None,
                 raster_transparency: None,
                 mesh_options: None,
@@ -51,7 +59,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("Usage: gear-tiler-worker probe <kind> <path> | run <job.json> | tile <kind> <input> <output> <format>");
+            eprintln!("Usage: gear-tiler-worker probe <kind> <path> | run <job.json> | tile <kind> <input> <output> <format> [--crs <CRS>]");
             std::process::exit(2);
         }
     }

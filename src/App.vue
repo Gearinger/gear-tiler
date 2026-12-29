@@ -4,16 +4,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import packageData from '../package.json';
 import Preview from './Preview.vue';
+import ModelLod from './tiling/ModelLod.vue';
+import PlacementFields from './tiling/PlacementFields.vue';
+import { engines, defaultMeshOptions, defaultSplatOptions } from './tiling/config';
+import type { Engine, MeshOptions, SplatOptions, RasterTransparency } from './tiling/config';
 
-type Engine = { id: string; name: string; icon: string; formats: string; outputs: string[] };
-const engines: Engine[] = [
-  { id: 'vector', name: '矢量切片', icon: '⌑', formats: 'SHP、FlatGeobuf', outputs: ['MVT', 'MBTiles', 'PMTiles'] },
-  { id: 'raster', name: '栅格切片', icon: '▤', formats: 'GeoTIFF', outputs: ['XYZ', 'MBTiles'] },
-  { id: 'model', name: '模型切片', icon: '◇', formats: 'OBJ、FBX、GLTF、GLB', outputs: ['3D Tiles 1.1'] },
-  { id: 'pointcloud', name: '点云切片', icon: '⠿', formats: 'LAS、LAZ、PLY', outputs: ['3D Tiles 1.1'] },
-  { id: 'osgb', name: 'OSGB 切片', icon: '▧', formats: 'OSGB 数据目录', outputs: ['3D Tiles 1.1'] },
-  { id: 'splat', name: '3DGS 切片', icon: '✺', formats: 'PLY、SPZ、SPLAT', outputs: ['Gaussian splat 3D Tiles'] },
-];
+
 const engine = ref(engines[0]);
 const selectedInputs = ref<string[]>([]);
 const manualPath = ref('');
@@ -25,24 +21,18 @@ const busy = ref<'probe' | 'submit' | ''>('');
 const notice = ref<{ type: 'error' | 'success' | 'info'; text: string }>();
 const probeResults = ref<{ path: string; ok: boolean; message: string }[]>([]);
 const crs = ref('');
-const placeModel = ref(false);
-const longitude = ref<number | string>(0), latitude = ref<number | string>(0), height = ref<number | string>(0), heading = ref<number | string>(0), scale = ref<number | string>(1);
-const canPlace = computed(() => ['model', 'pointcloud', 'splat'].includes(engine.value.id));
+const placementMode = ref('');
+const origin = ref<(number | string)[]>(['', '', 0, 0, 1]);
 const is2d = computed(() => ['vector', 'raster'].includes(engine.value.id));
 const isRaster = computed(() => engine.value.id === 'raster');
-type MeshOptions = { obj_divisions: number; obj_lods: number; keep_textures: boolean; simplify: boolean; draco: boolean; texture_compress: boolean; lod: boolean };
-const defaultMeshOptions = (): MeshOptions => ({obj_divisions:2,obj_lods:3,keep_textures:true,simplify:true,draco:false,texture_compress:false,lod:false});
 const meshOptions = ref<MeshOptions>(defaultMeshOptions());
 const isMesh = computed(() => engine.value.id === 'model' || engine.value.id === 'osgb');
-type SplatOptions = { chunk_size: number; leaf_size: number; lod_sample_size: number };
-const defaultSplatOptions = (): SplatOptions => ({chunk_size:100000,leaf_size:25000,lod_sample_size:8192});
 const splatOptions = ref<SplatOptions>(defaultSplatOptions());
 const minZoom = ref<number | string>(0), maxZoom = ref<number | string>(5);
 const bandMode = ref<'auto' | 'gray' | 'grayAlpha' | 'rgb' | 'rgba'>('auto');
 const bands = ref<(number | string)[]>([1, 2, 3, 4]);
 const bandLabels = computed(() => bandMode.value === 'gray' ? ['灰度'] : bandMode.value === 'grayAlpha' ? ['灰度', '透明 A'] : bandMode.value === 'rgb' ? ['红 R', '绿 G', '蓝 B'] : bandMode.value === 'rgba' ? ['红 R', '绿 G', '蓝 B', '透明 A'] : []);
 const rasterBands = computed(() => isRaster.value && bandMode.value !== 'auto' ? bands.value.slice(0, bandLabels.value.length).map(Number) : null);
-type RasterTransparency = { rgb: [number, number, number]; tolerance: number };
 const transparencyMode = ref<'none' | 'black' | 'white' | 'custom'>('none');
 const transparencyHex = ref('#000000');
 const transparencyTolerance = ref<number | string>(0);
@@ -53,7 +43,12 @@ const rasterTransparency = computed<RasterTransparency | null>(() => {
   const rgb = [1,3,5].map(offset => Number.parseInt(color.slice(offset,offset+2),16)) as [number,number,number];
   return { rgb, tolerance: Number(transparencyTolerance.value) };
 });
-const effectiveCrs = computed(() => canPlace.value && placeModel.value ? `ENU:${longitude.value},${latitude.value},${height.value},${heading.value},${scale.value}` : is2d.value || engine.value.id === 'pointcloud' ? crs.value.trim() || null : null);
+const effectiveCrs = computed(() => {
+  if (is2d.value || placementMode.value === 'custom') return crs.value.trim() || null;
+  if (placementMode.value === 'enu') return 'ENU:' + origin.value.join(',');
+  if (placementMode.value === 'metadata' || !placementMode.value) return null;
+  return placementMode.value;
+});
 const paths = computed(() => manualPath.value.trim() ? [...selectedInputs.value, manualPath.value.trim()].filter((path, index, all) => all.indexOf(path) === index) : selectedInputs.value);
 type RasterProfile = { size: [number, number]; bands: { band:number; type:string; colorInterpretation:string | null }[]; suggestedBands:number[]; suggestedMinZoom:number | null; suggestedMaxZoom:number | null };
 const profile = ref<RasterProfile>();
@@ -86,7 +81,7 @@ const basename = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).po
 function derivedOutput(path: string, folder: string) {
   const name = basename(path).replace(/\.[^.]+$/, '') || 'tiles';
   const extension = format.value === 'MBTiles' ? '.mbtiles' : format.value === 'PMTiles' ? '.pmtiles' : '';
-  return `${folder.replace(/[\\/]+$/, '')}\\${name}-${engine.value.id}${extension}`;
+  return `${folder.replace(/[\\/]+$/, '')}${folder.includes('\\') ? '\\' : '/'}${name}-${engine.value.id}${extension}`;
 }
 const outputPaths = computed(() => paths.value.map(path => outputIsFolder.value || paths.value.length > 1 ? derivedOutput(path, output.value.trim()) : output.value.trim()));
 const validNumber = (value: number | string, min: number, max: number) => value !== '' && Number.isFinite(Number(value)) && Number(value) >= min && Number(value) <= max;
@@ -97,14 +92,24 @@ const validationError = computed(() => {
   if (is2d.value && (!validNumber(minZoom.value, 0, 22) || !validNumber(maxZoom.value, 0, 22) || !Number.isInteger(Number(minZoom.value)) || !Number.isInteger(Number(maxZoom.value)) || Number(minZoom.value) > Number(maxZoom.value))) return '切片层级必须为 0–22 的整数，最小层级不能大于最大层级。';
   if (isRaster.value && profileLoading.value) return '正在读取影像参数…';
   if (isRaster.value && paths.value.length === 1 && !zoomTouched.value && !profileLoading.value && (profile.value?.suggestedMinZoom == null || profile.value?.suggestedMaxZoom == null)) return '无法自动建议影像层级，请手动设置最小和最大层级。';
-  if (canPlace.value && placeModel.value && (!validNumber(longitude.value,-180,180) || !validNumber(latitude.value,-90,90) || !validNumber(height.value,-Number.MAX_VALUE,Number.MAX_VALUE) || !validNumber(heading.value,-360,360) || !validNumber(scale.value,Number.MIN_VALUE,Number.MAX_VALUE))) return '请检查定位参数：经纬度、朝向及正数缩放比例。';
+  if (!is2d.value && !placementMode.value) return '请选择空间定位方式。';
+  if (placementMode.value === 'custom' && !crs.value.trim()) return '请输入点云源坐标系。';
+  if (placementMode.value === 'enu') {
+    const [lon, lat, height, heading, scale] = origin.value;
+    if (!validNumber(lon,-180,180) || !validNumber(lat,-90,90) || !validNumber(height,-Number.MAX_VALUE,Number.MAX_VALUE) || !validNumber(heading,-360,360) || !validNumber(scale,Number.MIN_VALUE,Number.MAX_VALUE)) return '请检查定位参数：经纬度、朝向及正数缩放比例。';
+  }
   if (rasterBands.value && (rasterBands.value.some((value,index) => bands.value[index] === '' || !Number.isInteger(value) || value < 1 || value > 255) || new Set(rasterBands.value).size !== rasterBands.value.length)) return '显示波段必须为互不重复的正整数（1–255）。';
   if (rasterBands.value && profile.value && rasterBands.value.some(band => !profile.value!.bands.some(info => info.band === band))) return '所选波段超出当前影像的实际波段范围。';
   if (isRaster.value && transparencyMode.value !== 'none') {
     if (transparencyMode.value === 'custom' && !validTransparencyHex.value) return '自定义透明色必须为 #RRGGBB 格式，例如 #FFFFFF。';
     if (!validNumber(transparencyTolerance.value,0,255) || !Number.isInteger(Number(transparencyTolerance.value))) return '透明色容差须为 0–255 的整数。';
   }
-  if (isMesh.value && (!validNumber(meshOptions.value.obj_divisions,1,5) || !Number.isInteger(meshOptions.value.obj_divisions) || !validNumber(meshOptions.value.obj_lods,1,8) || !Number.isInteger(meshOptions.value.obj_lods))) return 'OBJ 划分深度须为 1–5 的整数，LOD 数量须为 1–8 的整数。';
+  if (engine.value.id === 'model') {
+    for (const level of meshOptions.value.levels) {
+      if (level.kind === 'box' || level.kind === 'sphere') continue;
+      if (!Number.isInteger(level.value) || !validNumber(level.value ?? '', 1, level.kind === 'percent' ? 99 : Number.MAX_SAFE_INTEGER)) return '请检查各层剩余面数或比例。';
+    }
+  }
   if (engine.value.id === 'splat') {
     const {chunk_size,leaf_size,lod_sample_size} = splatOptions.value;
     if (![chunk_size,leaf_size,lod_sample_size].every(Number.isInteger) || !validNumber(chunk_size,1000,1000000) || !validNumber(leaf_size,100,chunk_size) || !validNumber(lod_sample_size,100,leaf_size)) return '3DGS 分块须为 1000–1000000，叶节点与采样数量须依次递减且至少为 100。';
@@ -115,8 +120,8 @@ watch([format, effectiveCrs, paths, rasterBands, rasterTransparency], () => { pr
 watch(paths, current => { if (current.length > 1) outputIsFolder.value = true; });
 function resetForm(item = engine.value) {
   engine.value = item; format.value = item.outputs[0]; selectedInputs.value = []; manualPath.value = ''; showManual.value = false;
-  output.value = ''; outputIsFolder.value = true; crs.value = ''; placeModel.value = false;
-  longitude.value = latitude.value = height.value = heading.value = 0; scale.value = 1;
+  output.value = ''; outputIsFolder.value = true; crs.value = ''; placementMode.value = item.id === 'osgb' ? 'metadata' : item.id === 'pointcloud' ? 'AUTO' : '';
+  origin.value = ['', '', 0, 0, 1];
   minZoom.value = 0; maxZoom.value = 5; bandMode.value = 'auto'; bands.value = [1, 2, 3, 4];
   transparencyMode.value = 'none'; transparencyHex.value = '#000000'; transparencyTolerance.value = 0;
   meshOptions.value = defaultMeshOptions();
@@ -229,6 +234,10 @@ async function openPreview(job: Job) {
     selectedJobId.value = job.id;
   } catch (error) { previewError.value = String(error); }
 }
+async function openDevtools() {
+  try { await invoke('open_devtools'); }
+  catch (error) { notice.value = { type: 'error', text: `无法打开开发者工具：${String(error)}` }; }
+}
 function closePreview() { previewUrl.value = ''; previewJob.value = undefined; previewError.value = ''; }
 function engineName(kind: string) { return engines.find(item => item.id === kind)?.name || kind; }
 function editJob(job: Job) {
@@ -240,9 +249,17 @@ function editJob(job: Job) {
   if (job.spec.crs?.startsWith('ENU:')) {
     const placement = job.spec.crs.slice(4).split(',').map(Number);
     if (placement.length === 5 && placement.every(Number.isFinite)) {
-      [longitude.value,latitude.value,height.value,heading.value,scale.value] = placement; placeModel.value = true;
+      origin.value = placement; placementMode.value = 'enu';
     }
-  } else { crs.value = job.spec.crs || ''; }
+  } else if (is2d.value) {
+    crs.value = job.spec.crs || '';
+  } else if (job.spec.crs) {
+    const saved = job.spec.crs;
+    placementMode.value = ['LOCAL','AUTO','EPSG:4326','EPSG:4978','EPSG:4979'].includes(saved) ? saved : 'custom';
+    if (placementMode.value === 'custom') crs.value = saved;
+  } else if (target.id !== 'osgb') {
+    placementMode.value = 'LOCAL';
+  }
   if (job.spec.raster_bands?.length) {
     const saved = job.spec.raster_bands;
     bandMode.value = saved.length === 1 ? 'gray' : saved.length === 2 ? 'grayAlpha' : saved.length === 3 ? 'rgb' : 'rgba';
@@ -254,7 +271,7 @@ function editJob(job: Job) {
     transparencyMode.value = transparencyHex.value === '#000000' ? 'black' : transparencyHex.value === '#FFFFFF' ? 'white' : 'custom';
     transparencyTolerance.value = tolerance;
   }
-  if (job.spec.mesh_options) meshOptions.value = {...defaultMeshOptions(), ...job.spec.mesh_options};
+  if (job.spec.mesh_options) meshOptions.value = { ...defaultMeshOptions(), ...JSON.parse(JSON.stringify(job.spec.mesh_options)) };
   if (job.spec.splat_options) splatOptions.value = {...defaultSplatOptions(), ...job.spec.splat_options};
   selectedJobId.value = job.id;
   requestAnimationFrame(() => { document.getElementById('format')?.focus(); notice.value = { type:'info',text:'已载入历史任务参数。修改后创建新任务，原任务记录保留。若输出已存在，请选择新路径。' }; });
@@ -266,7 +283,7 @@ function editJob(job: Job) {
     <header class="app-header">
       <div class="brand"><span class="brand-symbol" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>Gear <b>3D Tiler</b></span></div>
       <span class="header-divider"></span><span class="app-title">地理数据切片工作台</span>
-      <div class="header-status"><span :class="['connection-dot', { connected: nativeConnected }]" aria-hidden="true"></span>{{ nativeConnected ? '本地引擎已连接' : '连接本地引擎中' }}</div>
+      <div class="header-status"><span :class="['connection-dot', { connected: nativeConnected }]" aria-hidden="true"></span>{{ nativeConnected ? '本地引擎已连接' : '连接本地引擎中' }}</div><button type="button" class="plain-button" title="打开开发者工具（Ctrl+Shift+I）" @click="openDevtools">开发者工具</button>
     </header>
 
     <nav class="sidebar" aria-label="切片工具">
@@ -330,27 +347,15 @@ function editJob(job: Job) {
           </section>
           <section v-else class="form-section">
             <div class="section-heading"><h2>空间定位</h2></div>
-            <template v-if="canPlace"><label class="check-option"><input v-model="placeModel" type="checkbox"/> 设置 WGS84 地理位置</label><template v-if="!placeModel && engine.id === 'pointcloud'"><label class="field-label" for="point-crs">源坐标系</label><select id="point-crs" v-model="crs"><option value="">本地坐标</option><option value="EPSG:4326">EPSG:4326（WGS84）</option><option value="EPSG:4979">EPSG:4979（WGS84 三维）</option><option value="EPSG:4978">EPSG:4978（ECEF）</option></select></template><p v-else-if="!placeModel" class="field-hint">保留本地坐标，直接预览模型成果。</p>
-            <div v-if="placeModel" class="placement-fields"><div class="field-row"><div><label class="field-label" for="longitude">经度（°）</label><input id="longitude" v-model.number="longitude" type="number" min="-180" max="180" step="any"/></div><div><label class="field-label" for="latitude">纬度（°）</label><input id="latitude" v-model.number="latitude" type="number" min="-90" max="90" step="any"/></div></div><div class="field-row"><div><label class="field-label" for="height">高程（m）</label><input id="height" v-model.number="height" type="number" step="any"/></div><div><label class="field-label" for="heading">朝向（°）</label><input id="heading" v-model.number="heading" type="number" min="-360" max="360" step="any"/></div></div><label class="field-label" for="scale">缩放比例</label><input id="scale" v-model.number="scale" type="number" min="0.000001" step="any"/></div></template>
-            <p v-else class="field-hint">使用 OSGB 数据目录内的 metadata.xml 空间参考。</p>
+            <PlacementFields :kind="engine.id" v-model:mode="placementMode" v-model:origin="origin" v-model:crs="crs" />
           </section>
           <section v-if="isMesh" class="form-section" aria-labelledby="mesh-heading">
             <div class="section-heading"><h2 id="mesh-heading">模型切片参数</h2></div>
-            <template v-if="engine.id === 'model'">
-              <div class="field-heading"><label class="field-label">OBJ 空间划分与 LOD</label></div>
-              <div class="field-row"><div><label class="field-label" for="obj-divisions">划分深度</label><input id="obj-divisions" v-model.number="meshOptions.obj_divisions" type="number" min="1" max="5" step="1"/></div><div><label class="field-label" for="obj-lods">LOD 数量</label><input id="obj-lods" v-model.number="meshOptions.obj_lods" type="number" min="1" max="8" step="1"/></div></div>
-              <label class="check-option" style="margin-top:9px"><input v-model="meshOptions.keep_textures" type="checkbox"/> 保留原始纹理（OBJ）</label>
-              <p class="field-hint">增大划分深度或 LOD 数量可提供更多细节层级，也会增加处理量。</p>
-              <div class="field-heading"><label class="field-label">FBX 优化</label></div>
+            <ModelLod v-if="engine.id === 'model'" v-model="meshOptions.levels" />
+            <template v-else>
+              <label class="check-option"><input v-model="meshOptions.keep_textures" type="checkbox"/> 保留原始纹理</label>
+              <p class="field-hint">沿用 OSGB 场景的原始 LOD 层级。</p>
             </template>
-            <div class="field-row" style="row-gap:10px; margin-top:8px">
-              <label class="check-option"><input v-model="meshOptions.simplify" type="checkbox"/> 网格简化</label>
-              <label class="check-option"><input v-model="meshOptions.draco" type="checkbox"/> Draco 几何压缩</label>
-              <label class="check-option"><input v-model="meshOptions.texture_compress" type="checkbox"/> KTX2 纹理压缩</label>
-              <label v-if="engine.id === 'model'" class="check-option"><input v-model="meshOptions.lod" type="checkbox"/> 生成 FBX LOD</label>
-            </div>
-            <p class="field-hint" v-if="engine.id === 'osgb'">沿用原始 OSGB 场景的 LOD 层级，以上选项可优化几何与纹理。</p>
-            <p class="field-hint" v-else>GLTF / GLB 当前为原始静态模型直出，上述配置仅对对应的 OBJ、FBX 输入生效。</p>
           </section>
           <section v-if="engine.id === 'splat'" class="form-section" aria-labelledby="splat-heading">
             <div class="section-heading"><h2 id="splat-heading">高斯切片参数</h2></div>

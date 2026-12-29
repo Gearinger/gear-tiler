@@ -10,8 +10,8 @@ use std::path::Path;
 const CHUNK: usize = 100_000;
 type Point = [f64; 3];
 #[derive(Clone, Copy)]
-struct Vertex {
-    position: Point,
+pub(super) struct Vertex {
+    pub(super) position: Point,
     color: [u8; 3],
 }
 
@@ -70,7 +70,9 @@ impl<'a> Tiles<'a> {
                 (n * (1. - e2) + p[2]) * latitude.sin(),
             ];
         }
-        self.bounds.insert(p);
+        if matches!(self.crs, Some("EPSG:4978" | "EPSG:4979" | "EPSG:4326")) && p.iter().map(|v|v*v).sum::<f64>().sqrt() < 6_000_000. {
+            return Err("ECEF 坐标距离地心过近，请检查源坐标系".into());
+        }
         self.count += 1;
         self.points.push(Vertex { position: p, color });
         if self.points.len() == CHUNK {
@@ -82,6 +84,10 @@ impl<'a> Tiles<'a> {
         if self.points.is_empty() {
             return Ok(());
         }
+        if let Some(crs) = self.crs.filter(|v| !v.starts_with("ENU:") && !matches!(*v, "EPSG:4326" | "EPSG:4979" | "EPSG:4978")) {
+            super::point_crs::project(&mut self.points, crs)?;
+        }
+        for vertex in &self.points { self.bounds.insert(vertex.position); }
         let name = format!("points-{}", self.children.len());
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for vertex in &self.points {
@@ -389,56 +395,16 @@ fn read_las(input: &Path, tiles: &mut Tiles) -> Result<(), String> {
     }
     Ok(())
 }
-// ENU uses local x=east, y=north, z=up. Heading rotates clockwise
-// around up so local north can follow a supplied compass bearing.
 fn enu_transform(crs: Option<&str>) -> Result<Option<[f64; 16]>, String> {
-    let Some(crs) = crs else { return Ok(None) };
-    let Some(values) = crs.strip_prefix("ENU:") else {
-        return Ok(None);
-    };
-    let numbers: Vec<f64> = values
-        .split(',')
-        .map(|value| {
-            value
-                .trim()
-                .parse::<f64>()
-                .map_err(|_| "ENU 参数必须是数字".to_string())
-        })
-        .collect::<Result<_, _>>()?;
-    if numbers.len() != 5
-        || numbers.iter().any(|v| !v.is_finite())
-        || numbers[0].abs() > 180.
-        || numbers[1].abs() > 90.
-        || numbers[4] <= 0.
-    {
-        return Err("ENU 格式为 ENU:经度,纬度,高程,航向角,缩放，缩放必须为正".into());
-    }
-    let (lon, lat, height, angle, scale) = (
-        numbers[0].to_radians(),
-        numbers[1].to_radians(),
-        numbers[2],
-        numbers[3].to_radians(),
-        numbers[4],
-    );
-    let east = [-lon.sin(), lon.cos(), 0.];
-    let north = [-lat.sin() * lon.cos(), -lat.sin() * lon.sin(), lat.cos()];
-    let up = [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()];
-    let x: Point =
-        std::array::from_fn(|i| scale * (angle.cos() * east[i] - angle.sin() * north[i]));
-    let y: Point =
-        std::array::from_fn(|i| scale * (angle.sin() * east[i] + angle.cos() * north[i]));
-    let z = up.map(|v| v * scale);
-    let e2 = 0.00669437999014;
-    let n = 6378137. / (1. - e2 * lat.sin().powi(2)).sqrt();
-    let center = [
-        (n + height) * lat.cos() * lon.cos(),
-        (n + height) * lat.cos() * lon.sin(),
-        (n * (1. - e2) + height) * lat.sin(),
-    ];
-    Ok(Some([
-        x[0], x[1], x[2], 0., y[0], y[1], y[2], 0., z[0], z[1], z[2], 0., center[0], center[1],
-        center[2], 1.,
-    ]))
+    crs.filter(|v| v.starts_with("ENU:"))
+        .map(|v| super::mesh::enu_transform(v).map(|(matrix, _)| matrix))
+        .transpose()
+}
+
+fn apply_placement(document: &mut Value, matrix: [f64; 16]) {
+    document["root"]["transform"] = json!(matrix);
+    let scale = matrix[0].hypot(matrix[1]).hypot(matrix[2]);
+    document["geometricError"] = json!(document["geometricError"].as_f64().unwrap() * scale);
 }
 
 pub fn run(
@@ -469,11 +435,10 @@ pub fn run_with_splat_options(
     if kind != "pointcloud" || format != "3D Tiles 1.1" {
         return Err("不支持的点云输出格式".into());
     }
-    let crs = crs.filter(|v| !v.is_empty());
+    let source = super::point_crs::resolve(input, crs)?;
+    let crs = source.as_deref();
     let placement = enu_transform(crs)?;
-    if placement.is_none() && !matches!(crs, None | Some("EPSG:4978" | "EPSG:4979" | "EPSG:4326")) {
-        return Err("当前点云支持局部坐标、ENU 以及 EPSG:4978、EPSG:4979、EPSG:4326".into());
-    }
+    println!("点云定位：{}", crs.unwrap_or("本地坐标"));
     let extension = input
         .extension()
         .and_then(|s| s.to_str())
@@ -505,7 +470,7 @@ pub fn run_with_splat_options(
         .max(1.);
     let mut document = json!({"asset":{"version":"1.1"},"geometricError":error,"root":{"boundingVolume":{"box":tiles.bounds.tile_box()},"geometricError":error,"refine":"ADD","children":tiles.children}});
     if let Some(matrix) = placement {
-        document["root"]["transform"] = json!(matrix);
+        apply_placement(&mut document, matrix);
     }
     let data = serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?;
     fs::write(output.join("tileset.json"), data).map_err(|e| e.to_string())?;
@@ -567,6 +532,31 @@ mod tests {
             [0., 2., 0., 0., 0., 0., 2., 0., 2., 0., 0., 0., 6378237., 0., 0., 1.]
         );
         assert!(enu_transform(Some("ENU:0,91,0,0,1")).is_err());
+    }
+    #[test]
+    fn las_geokeys_apply_to_output_and_local_override() {
+        let directory = std::env::temp_dir().join(format!("gear-crs-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("sample.las");
+        let mut builder = las::Builder::default();
+        builder.vlrs.push(las::Vlr {
+            user_id: "LASF_Projection".into(),
+            record_id: 34735,
+            description: String::new(),
+            data: [1u16, 1, 0, 1, 2048, 0, 1, 4326].into_iter().flat_map(u16::to_le_bytes).collect(),
+        });
+        let mut writer = las::Writer::from_path(&path, builder.into_header().unwrap()).unwrap();
+        writer.write_point(las::Point { x: 90., y: 0., z: 100., ..Default::default() }).unwrap();
+        writer.close().unwrap();
+        drop(writer);
+        for (mode, expected) in [("AUTO", 6378237.), ("LOCAL", 0.)] {
+            let output = directory.join(mode);
+            run("pointcloud", &path, &output, "3D Tiles 1.1", Some(mode)).unwrap();
+            let doc: Value = serde_json::from_slice(&fs::read(output.join("tileset.json")).unwrap()).unwrap();
+            let y = doc["root"]["children"][0]["transform"][13].as_f64().unwrap();
+            assert!((y - expected).abs() < 1e-6);
+        }
+        fs::remove_dir_all(directory).unwrap();
     }
     #[test]
     fn las_and_laz_reader_roundtrip() {

@@ -44,6 +44,8 @@ h1,h2,h3,p { margin: 0; }
 .panel-heading>div:first-child { min-width: 0; }
 .plain-button { background: transparent; border: 1px solid transparent; padding: 5px 4px; color: #246e81; font-size: 12px; white-space: nowrap; font-weight: 600; }
 .plain-button:hover { color: #114f61; text-decoration: underline; }
+.app-header .plain-button { color: #d6e7ed; }
+.app-header .plain-button:hover { color: #ffffff; }
 .builder-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #cad6dd transparent; padding: 4px 17px 14px; }
 .form-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
 .form-section { padding: 13px 0 14px; border-bottom: 1px solid #e1e7ec; }

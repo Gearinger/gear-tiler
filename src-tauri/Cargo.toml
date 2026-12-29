@@ -8,7 +8,7 @@ default-run = "gear-3dtiler"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -16,6 +16,14 @@ uuid = { version = "1", features = ["v4"] }
 las = { version = "0.9", features = ["laz"] }
 flate2 = "1"
 png = "0.17"
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extensions"] }
+base64 = "0.22"
+percent-encoding = "2"
+quick-xml = "0.38.4"
+sha2 = "0.10.9"
+oxideav-fbx = { version = "0.0.4", default-features = false }
+oxideav-gltf = { version = "0.0.6", default-features = false }
+oxideav-mesh3d = { version = "0.0.8", default-features = false }
 
 [[bin]]
 name = "gear-3dtiler"

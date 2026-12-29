@@ -1,0 +1,65 @@
+name: 多平台免安装包
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 安装 Linux 桌面依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - name: 构建与测试
+        run: |
+          npm ci
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+          npm run tauri -- build --no-bundle --ci
+          node scripts/test-maplibre-worker.mjs
+          cargo build --locked --release --manifest-path src-tauri/Cargo.toml --bin gear-tiler-worker
+      - name: 获取 GDAL 和 SQLite
+        id: runtime
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: gear-runtime
+          create-args: >-
+            -c conda-forge
+            libgdal-core=3.11.*
+            sqlite
+      - name: 打包并验证内置运行时
+        env:
+          RUNTIME_PREFIX: ${{ steps.runtime.outputs.environment-path }}
+        run: python scripts/package-portable.py "$RUNTIME_PREFIX" portable
+        shell: bash
+      - name: 保留 Unix 可执行权限
+        if: runner.os != 'Windows'
+        run: tar -czf portable.tar.gz -C portable .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gear-tiler-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.os == 'Windows' && 'portable/' || 'portable.tar.gz' }}
+          if-no-files-found: error
+          retention-days: 14
