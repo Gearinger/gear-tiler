@@ -248,7 +248,7 @@ fn write_spz_glb(
         json!({"componentType":5126,"count":count,"type":"VEC3","min":bounds.min,"max":bounds.max}),
         json!({"componentType":5126,"count":count,"type":"VEC3"}),
         json!({"componentType":5126,"count":count,"type":"VEC4"}),
-        json!({"componentType":5126,"count":count,"type":"VEC4"}),
+        json!({"componentType":5121,"normalized":true,"count":count,"type":"VEC4"}),
     ];
     let mut attributes = json!({"POSITION":0,"KHR_gaussian_splatting:SCALE":1,"KHR_gaussian_splatting:ROTATION":2,"COLOR_0":3});
     for degree in 1..=enc.degree {
@@ -524,6 +524,7 @@ pub fn run(
     options: &SplatOptions,
 ) -> Result<String, String> {
     options.validate()?;
+    let crs = crs.filter(|v| *v != "LOCAL");
     let placement = super::enu_transform(crs)?;
     if placement.is_none() && crs.is_some_and(|value| !value.trim().is_empty()) {
         return Err("当前 3DGS 仅支持局部坐标或 ENU 地理定位".into());
@@ -581,7 +582,7 @@ pub fn run(
         .fold(1., f64::max);
     let mut doc = json!({"asset":{"version":"1.1"},"geometricError":err,"extensionsUsed":["3DTILES_content_gltf"],"extensionsRequired":["3DTILES_content_gltf"],"extensions":{"3DTILES_content_gltf":{"extensionsUsed":[GAUSSIAN,SPZ],"extensionsRequired":[GAUSSIAN,SPZ]}},"root":{"boundingVolume":{"box":bounds.tile_box()},"geometricError":err,"refine":"ADD","children":out.children}});
     if let Some(matrix) = placement {
-        doc["root"]["transform"] = json!(matrix);
+        super::apply_placement(&mut doc, matrix);
     }
     fs::write(
         output.join("tileset.json"),
@@ -677,6 +678,8 @@ mod tests {
         let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let gltf: Value = serde_json::from_slice(&glb[20..20 + len]).unwrap();
         assert_eq!(gltf["accessors"][0]["count"], 2);
+        assert_eq!(gltf["accessors"][3]["componentType"], 5121);
+        assert_eq!(gltf["accessors"][3]["normalized"], true);
         let payload = gltf["bufferViews"][0]["byteLength"].as_u64().unwrap() as usize;
         let src = directory.join("scene.spz");
         fs::write(&src, &glb[20 + len + 8..20 + len + 8 + payload]).unwrap();

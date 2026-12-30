@@ -105,6 +105,13 @@ fn serve(mut stream: TcpStream, roots: &Mutex<HashMap<String, PathBuf>>) -> std:
     if !target.starts_with(&root) || !target.is_file() {
         return response(&mut stream, "404 Not Found", "text/plain", b"");
     }
+    if method == "GET" && range.is_none() && relative == Path::new("tileset.json") {
+        if let Ok(bytes) = std::fs::read(&target) {
+            if let Some(corrected) = correct_single_tile_error(&bytes) {
+                return response(&mut stream, "200 OK", "application/json", &corrected);
+            }
+        }
+    }
     let mut file = File::open(&target)?;
     let length = file.metadata()?.len();
     let mime = match target.extension().and_then(|v| v.to_str()) {
@@ -160,6 +167,39 @@ fn serve(mut stream: TcpStream, roots: &Mutex<HashMap<String, PathBuf>>) -> std:
     Ok(())
 }
 
+// Older single-model outputs set both errors to zero. Correct the manifest
+// served for preview while leaving the user's tileset on disk untouched.
+fn correct_single_tile_error(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if doc.get("geometricError")?.as_f64()? != 0.0 {
+        return None;
+    }
+    let root = doc.get("root")?;
+    if !root.get("content")?.is_object()
+        || root
+            .get("children")
+            .and_then(|v| v.as_array())
+            .is_some_and(|v| !v.is_empty())
+    {
+        return None;
+    }
+    let b = root.get("boundingVolume")?.get("box")?.as_array()?;
+    if b.len() != 12 {
+        return None;
+    }
+    let mut sum = 0.0;
+    for value in &b[3..12] {
+        let value = value.as_f64()?;
+        sum += value * value;
+    }
+    let error = (sum.sqrt() * 16.0).max(1.0);
+    if !error.is_finite() {
+        return None;
+    }
+    doc["geometricError"] = serde_json::json!(error);
+    serde_json::to_vec(&doc).ok()
+}
+
 fn decode_path(input: &str) -> Option<String> {
     let mut decoded = Vec::new();
     let bytes = input.as_bytes();
@@ -178,16 +218,8 @@ fn decode_path(input: &str) -> Option<String> {
 }
 
 fn serve_mbtiles(stream: &mut TcpStream, path: &Path, relative: &Path) -> std::io::Result<()> {
-    let sqlite = std::env::current_exe()?
-        .with_file_name("gdal")
-        .join("sqlite3.exe");
-    let sqlite = if sqlite.is_file() {
-        sqlite
-    } else {
-        PathBuf::from("sqlite3.exe")
-    };
     if relative == Path::new("metadata.json") {
-        let output = crate::quiet_command(&sqlite)
+        let output = crate::runtime::tool("sqlite3")
             .arg("-readonly")
             .arg(path)
             .arg("SELECT json_group_object(name,value) FROM metadata;")
@@ -222,7 +254,7 @@ fn serve_mbtiles(stream: &mut TcpStream, path: &Path, relative: &Path) -> std::i
     }
     let row = (1u32 << z) - 1 - y;
     let sql = format!("SELECT hex(tile_data) FROM tiles WHERE zoom_level={z} AND tile_column={x} AND tile_row={row};");
-    let output = crate::quiet_command(sqlite)
+    let output = crate::runtime::tool("sqlite3")
         .arg("-readonly")
         .arg(path)
         .arg(sql)
@@ -261,6 +293,17 @@ fn response(stream: &mut TcpStream, status: &str, mime: &str, body: &[u8]) -> st
 mod tests {
     use super::*;
 
+    #[test]
+    fn fixes_only_legacy_single_tile_manifest() {
+        let legacy = br#"{"asset":{"version":"1.1"},"geometricError":0,"root":{"boundingVolume":{"box":[0,0,0,1,0,0,0,1,0,0,0,1]},"geometricError":0,"content":{"uri":"model.glb"}}}"#;
+        let corrected: serde_json::Value =
+            serde_json::from_slice(&correct_single_tile_error(legacy).unwrap()).unwrap();
+        assert!(corrected["geometricError"].as_f64().unwrap() > 0.0);
+        assert_eq!(corrected["root"]["geometricError"], 0);
+        let tree = br#"{"geometricError":0,"root":{"content":{"uri":"a.glb"},"children":[{}]}}"#;
+        assert!(correct_single_tile_error(tree).is_none());
+    }
+
     fn request(url: &str, suffix: &str, headers: &str) -> String {
         let addr = url.strip_prefix("http://").unwrap();
         let (host, path) = addr.split_once('/').unwrap();
@@ -280,6 +323,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("gear-preview-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("a b.txt"), b"0123456789").unwrap();
+        let legacy = br#"{"geometricError":0,"root":{"boundingVolume":{"box":[0,0,0,1,0,0,0,1,0,0,0,1]},"geometricError":0,"content":{"uri":"model.glb"}}}"#;
+        std::fs::write(root.join("tileset.json"), legacy).unwrap();
         let server = PreviewServer::start().unwrap();
         let url = server.register(&root).unwrap();
         let result = request(&url, "/a%20b.txt", "Range: bytes=2-5\r\n");
@@ -287,7 +332,13 @@ mod tests {
         assert!(result.ends_with("2345"));
         let result = request(&url, "/%2e%2e/secret.txt", "");
         assert!(result.starts_with("HTTP/1.1 403"));
+        let result = request(&url, "/tileset.json", "");
+        let (_, body) = result.split_once("\r\n\r\n").unwrap();
+        let doc: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert!(doc["geometricError"].as_f64().unwrap() > 0.0);
+        assert_eq!(std::fs::read(root.join("tileset.json")).unwrap(), legacy);
         std::fs::remove_file(root.join("a b.txt")).unwrap();
+        std::fs::remove_file(root.join("tileset.json")).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
 }

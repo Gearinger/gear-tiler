@@ -12,6 +12,11 @@ async fn probe_input(kind: String, path: String, crs: Option<String>) -> Result<
         let result = gear_3dtiler::probe(&kind, Path::new(&path))?;
         if kind == "vector" || kind == "raster" {
             gear_3dtiler::engines::two_d::inspect(&kind, Path::new(&path), crs.as_deref())
+        } else if kind == "pointcloud" {
+            let label = gear_3dtiler::engines::point_crs::inspect(Path::new(&path), crs.as_deref())?;
+            Ok(format!("{result}\n定位：{label}"))
+        } else if kind == "osgb" && crs.is_none() && !Path::new(&path).join("metadata.xml").is_file() {
+            Err("缺少 metadata.xml，请设置手动定位或选择本地坐标".into())
         } else {
             Ok(result)
         }
@@ -99,6 +104,11 @@ fn preview_job(
     server.register(Path::new(&job.spec.output))
 }
 
+#[tauri::command]
+fn open_devtools(window: tauri::WebviewWindow) {
+    window.open_devtools();
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -122,6 +132,7 @@ fn main() {
             cancel_job,
             retry_job,
             preview_job,
+            open_devtools,
             get_concurrency,
             set_concurrency,
             select_inputs,

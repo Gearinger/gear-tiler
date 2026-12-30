@@ -5,6 +5,7 @@ use std::{
 pub mod engines;
 pub mod jobs;
 pub mod preview;
+mod runtime;
 pub mod splat_options;
 
 pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
@@ -41,7 +42,10 @@ pub fn run_job(spec: &jobs::JobSpec) -> Result<String, String> {
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let identity = if matches!(spec.kind.as_str(), "pointcloud" | "splat") {
+    let identity = if spec.kind == "osgb" {
+        let canonical = input.canonicalize().map_err(|error| error.to_string())?;
+        serde_json::to_vec(&(spec, canonical, "osgb-v1")).map_err(|e| e.to_string())?
+    } else if matches!(spec.kind.as_str(), "pointcloud" | "splat") {
         let metadata = input.metadata().map_err(|error| error.to_string())?;
         let canonical = input.canonicalize().map_err(|error| error.to_string())?;
         let modified = metadata
@@ -79,6 +83,8 @@ pub fn run_job(spec: &jobs::JobSpec) -> Result<String, String> {
     let lock = lock_options
         .open(&lock_path)
         .map_err(|error| format!("同一切片任务正在运行或无法锁定: {error}"))?;
+    #[cfg(not(windows))]
+    lock.try_lock().map_err(|e| format!("同一切片任务正在运行或无法锁定: {e}"))?;
     if marker.exists() {
         if std::fs::read(&marker).map_err(|error| error.to_string())? != identity {
             return Err("中间目录不属于当前任务。".into());
@@ -134,11 +140,7 @@ pub fn probe(kind: &str, path: &Path) -> Result<String, String> {
         .metadata()
         .map_err(|error| format!("无法读取输入: {error}"))?;
     if kind == "osgb" {
-        return if metadata.is_dir() {
-            Ok("OSGB 目录存在，等待场景解析引擎。".into())
-        } else {
-            Err("请选择 OSGB 数据目录。".into())
-        };
+        return engines::osgb::inspect(path);
     }
     let allowed = match kind {
         "vector" => &["shp", "fgb"][..],

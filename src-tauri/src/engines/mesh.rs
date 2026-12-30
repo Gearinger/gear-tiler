@@ -1,10 +1,14 @@
 //! Local mesh conversion to a 3D Tiles 1.1 tileset.
+#[path = "fbx_loader.rs"]
+mod fbx_loader;
+#[path = "gltf_loader.rs"]
+mod gltf_loader;
+mod lod;
 use serde_json::{json, Value};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    path::{Path, PathBuf},
-    process::Command,
+    path::Path,
 };
 
 fn io_error(error: std::io::Error) -> String {
@@ -103,7 +107,7 @@ fn create_obj(path: &Path) -> Result<(Vec<u8>, [f32; 3], [f32; 3]), String> {
     Ok((make_glb(&document, &payload)?, min, max))
 }
 
-fn make_glb(document: &Value, payload: &[u8]) -> Result<Vec<u8>, String> {
+pub(super) fn make_glb(document: &Value, payload: &[u8]) -> Result<Vec<u8>, String> {
     let mut json_bytes = serde_json::to_vec(document).map_err(|e| e.to_string())?;
     while json_bytes.len() % 4 != 0 {
         json_bytes.push(b' ');
@@ -126,84 +130,17 @@ fn make_glb(document: &Value, payload: &[u8]) -> Result<Vec<u8>, String> {
     Ok(glb)
 }
 
+#[cfg(test)]
 fn read_glb(input: &Path) -> Result<(Vec<u8>, Value), String> {
     let bytes = fs::read(input).map_err(io_error)?;
-    if bytes.len() < 20 || &bytes[..4] != b"glTF" || bytes[4..8] != [2, 0, 0, 0] {
-        return Err("不是有效 GLB 2.0".into());
-    }
-    let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-    if &bytes[16..20] != b"JSON" || length > bytes.len() - 20 {
-        return Err("无效 GLB JSON 块".into());
-    }
-    let document = serde_json::from_slice(&bytes[20..20 + length]).map_err(|e| e.to_string())?;
+    gltf::Gltf::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let length = u32::from_le_bytes(bytes[12..16].try_into().map_err(|_| "无效 GLB")?) as usize;
+    let document = serde_json::from_slice(bytes.get(20..20 + length).ok_or("无效 GLB")?)
+        .map_err(|error| error.to_string())?;
     Ok((bytes, document))
 }
 
-fn gltf_bounds(document: &Value) -> Result<([f32; 3], [f32; 3]), String> {
-    if document["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|node| {
-            ["matrix", "translation", "rotation", "scale", "skin"]
-                .iter()
-                .any(|key| node.get(key).is_some())
-        })
-    {
-        return Err("当前模型引擎尚未支持节点变换或蒙皮，请先烘焙模型变换".into());
-    }
-    let mut vertices = Vec::new();
-    for mesh in document["meshes"].as_array().into_iter().flatten() {
-        for primitive in mesh["primitives"].as_array().into_iter().flatten() {
-            let index = primitive["attributes"]["POSITION"]
-                .as_u64()
-                .ok_or("模型缺少 POSITION")? as usize;
-            let accessor = &document["accessors"][index];
-            for key in ["min", "max"] {
-                let values = accessor[key]
-                    .as_array()
-                    .filter(|v| v.len() == 3)
-                    .ok_or("POSITION accessor 缺少 min/max")?;
-                let mut coordinate = [0f32; 3];
-                for (axis, value) in values.iter().enumerate() {
-                    coordinate[axis] = value.as_f64().ok_or("无效顶点边界")? as f32;
-                }
-                vertices.push(coordinate);
-            }
-        }
-    }
-    bounds(&vertices)
-}
-
-fn portable_runtime() -> Option<PathBuf> {
-    let bundled = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(|parent| parent.join("engines/3dtiles")));
-    [
-        std::env::var_os("GEAR_3DTILES_DIR").map(PathBuf::from),
-        bundled,
-        Some(PathBuf::from(r"D:\tools\3dtiles-v0.1.1-windows-x86_64")),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|path| path.join("_3dtile.exe").is_file())
-}
-
-fn obj2tiles_runtime() -> Option<PathBuf> {
-    let bundled = std::env::current_exe().ok().and_then(|path| {
-        path.parent()
-            .map(|parent| parent.join("engines/obj2tiles/Obj2Tiles.exe"))
-    });
-    [
-        std::env::var_os("GEAR_OBJ2TILES_EXE").map(PathBuf::from),
-        bundled,
-        Some(PathBuf::from(r"D:\tools\Obj2Tiles-Win64\Obj2Tiles.exe")),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|path| path.is_file())
-}
-
+#[cfg(test)]
 fn upgrade_b3dm(file: &Path, z_up: bool) -> Result<(), String> {
     let data = fs::read(file).map_err(io_error)?;
     if data.len() < 28 || &data[..4] != b"b3dm" {
@@ -317,6 +254,7 @@ fn upgrade_b3dm(file: &Path, z_up: bool) -> Result<(), String> {
     .map_err(io_error)
 }
 
+#[cfg(test)]
 fn upgrade_node(node: &mut Value, directory: &Path, z_up: bool) -> Result<(), String> {
     if let Some(uri) = node["content"]["uri"].as_str().map(str::to_owned) {
         let relative = Path::new(&uri);
@@ -351,6 +289,7 @@ fn upgrade_node(node: &mut Value, directory: &Path, z_up: bool) -> Result<(), St
     Ok(())
 }
 
+#[cfg(test)]
 fn upgrade_tileset(file: &Path) -> Result<(), String> {
     let mut doc: Value =
         serde_json::from_slice(&fs::read(file).map_err(io_error)?).map_err(|e| e.to_string())?;
@@ -375,96 +314,9 @@ fn upgrade_tileset(file: &Path) -> Result<(), String> {
     .map_err(io_error)
 }
 
-fn external_model(
-    kind: &str,
-    input: &Path,
-    output: &Path,
-    options: &crate::jobs::MeshOptions,
-) -> Result<String, String> {
-    let runtime = portable_runtime().ok_or("未找到 3dtiles 原生运行时，请配置 GEAR_3DTILES_DIR")?;
-    if kind == "osgb" && (!input.join("Data").is_dir() || !input.join("metadata.xml").is_file()) {
-        return Err("OSGB 目录需要包含 Data 子目录及 metadata.xml 空间参考信息".into());
-    }
-    let executable = runtime.join("_3dtile.exe");
-    let mut command = Command::new(executable);
-    command
-        .env("GDAL_DATA", runtime.join("gdal"))
-        .env("PROJ_DATA", runtime.join("proj"))
-        .env("OSG_LIBRARY_PATH", runtime.join("osgPlugins-3.6.5"))
-        .arg("-f")
-        .arg(kind)
-        .arg("-i")
-        .arg(input)
-        .arg("-o")
-        .arg(output);
-    if options.simplify {
-        command.arg("--enable-simplify");
-    }
-    if options.draco {
-        command.arg("--enable-draco");
-    }
-    if options.texture_compress {
-        command.arg("--enable-texture-compress");
-    }
-    if kind == "fbx" && options.lod {
-        command.arg("--enable-lod");
-    }
-    let result = command.output().map_err(io_error)?;
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    if !result.status.success()
-        || !output.join("tileset.json").is_file()
-        || stderr.contains(" file not found")
-        || stderr.contains("[error]")
-        || stderr.contains("ERROR:")
-        || stdout.contains("[error]")
-        || stdout.contains("ERROR:")
-    {
-        return Err(format!(
-            "{kind} 转换失败或输入场景不完整：{}\n{}",
-            result.status, stderr
-        ));
-    }
-    upgrade_tileset(&output.join("tileset.json"))?;
-    Ok(format!(
-        "已通过原生引擎生成 {kind} 3D Tiles 1.1，保留原始空间层级。"
-    ))
-}
-
-fn external_obj(
-    executable: &Path,
-    input: &Path,
-    output: &Path,
-    options: &crate::jobs::MeshOptions,
-) -> Result<String, String> {
-    let mut command = Command::new(executable);
-    command
-        .arg("--local")
-        .arg("--divisions")
-        .arg(options.obj_divisions.to_string())
-        .arg("--lods")
-        .arg(options.obj_lods.to_string());
-    if options.keep_textures {
-        command.arg("--keeptextures");
-    }
-    let result = command.arg(input).arg(output).output().map_err(io_error)?;
-    if !result.status.success() || !output.join("tileset.json").is_file() {
-        return Err(format!(
-            "OBJ 层级切片失败：{}\n{}",
-            result.status,
-            String::from_utf8_lossy(&result.stderr)
-        ));
-    }
-    upgrade_tileset(&output.join("tileset.json"))?;
-    Ok(format!(
-        "已生成 OBJ 分层 3D Tiles 1.1，划分深度 {}，LOD {}。",
-        options.obj_divisions, options.obj_lods
-    ))
-}
-
 /// Column-major ECEF transform for a model whose local axes are east/north/up.
 /// Heading rotates its north axis clockwise, and scale is metres per model unit.
-fn enu_transform(value: &str) -> Result<([f64; 16], f64), String> {
+pub(super) fn enu_transform(value: &str) -> Result<([f64; 16], f64), String> {
     let raw = value
         .trim()
         .strip_prefix("ENU:")
@@ -590,14 +442,20 @@ pub fn run_with_options(
         return Err("三维模型仅支持输出 3D Tiles 1.1".into());
     }
     let crs = crs.map(str::trim).filter(|value| !value.is_empty());
-    if kind == "osgb" && crs.is_some() {
-        return Err("OSGB 使用 metadata.xml 内的地理参考，不接受手动 ENU 定位".into());
-    }
-    let placement = crs.map(enu_transform).transpose()?;
+    let placement = crs.filter(|v| *v != "LOCAL").map(enu_transform).transpose()?;
     let defaults = crate::jobs::MeshOptions::default();
     let effective = options.unwrap_or(&defaults);
     effective.validate()?;
-    let message = run_local(kind, input, output, effective)?;
+    if kind == "osgb" {
+        if effective.simplify || effective.draco || effective.texture_compress || effective.lod {
+            return Err("OSGB 当前保留原有 LOD，尚不支持重新简化、Draco 或 KTX2 压缩".into());
+        }
+        if crs.is_none() && !input.join("metadata.xml").is_file() {
+            return Err("缺少 metadata.xml，请设置手动定位或选择本地坐标".into());
+        }
+        return super::osgb::run(input, output, effective.keep_textures, placement.map(|p| p.0), crs == Some("LOCAL"));
+    }
+    let message = run_local(input, output, effective)?;
     if let Some((transform, scale)) = placement {
         apply_enu_placement(output, transform, scale)?;
         return Ok(format!(
@@ -608,70 +466,29 @@ pub fn run_with_options(
     Ok(message)
 }
 
-fn run_local(
-    kind: &str,
-    input: &Path,
-    output: &Path,
-    options: &crate::jobs::MeshOptions,
-) -> Result<String, String> {
+fn run_local(input: &Path, output: &Path, options: &crate::jobs::MeshOptions) -> Result<String, String> {
     let extension = input
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if kind == "osgb" || extension == "fbx" {
-        return external_model(
-            if kind == "osgb" { "osgb" } else { "fbx" },
-            input,
-            output,
-            options,
-        );
-    }
-    if extension == "obj" {
-        if let Some(executable) = obj2tiles_runtime() {
-            return external_obj(&executable, input, output, options);
-        }
-    }
     let (glb, min, max) = match extension.as_str() {
         "obj" => create_obj(input)?,
-        "glb" => {
-            let (bytes, doc) = read_glb(input)?;
-            let (min, max) = gltf_bounds(&doc)?;
-            (bytes, min, max)
-        }
-        "gltf" => {
-            let mut doc: Value = serde_json::from_slice(&fs::read(input).map_err(io_error)?)
-                .map_err(|e| e.to_string())?;
-            let (min, max) = gltf_bounds(&doc)?;
-            let buffers = doc["buffers"].as_array().ok_or("glTF 缺少 buffer")?;
-            if buffers.len() != 1
-                || doc["images"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|image| image.get("uri").is_some())
-            {
-                return Err("当前 glTF 转换仅支持单一外部二进制缓冲区和内嵌纹理".into());
-            }
-            let uri = buffers[0]["uri"]
-                .as_str()
-                .ok_or("glTF 缺少外部缓冲区 URI")?;
-            let relative = Path::new(uri);
-            if relative.is_absolute()
-                || relative
-                    .components()
-                    .any(|component| !matches!(component, std::path::Component::Normal(_)))
-            {
-                return Err("不支持的 glTF 缓冲区 URI".into());
-            }
-            let payload = fs::read(input.parent().unwrap_or(Path::new(".")).join(relative))
-                .map_err(io_error)?;
-            doc["buffers"][0].as_object_mut().unwrap().remove("uri");
-            (make_glb(&doc, &payload)?, min, max)
-        }
+        "glb" | "gltf" => gltf_loader::load(input)?,
+        "fbx" => fbx_loader::load(input)?,
         _ => return Err("FBX 转换需要尚未集成的 Assimp 引擎".into()),
     };
-    write_single_tile(output, glb, min, max)
+    let message = if options.levels.is_empty() {
+        write_single_tile(output, glb, min, max)?
+    } else {
+        lod::write(output, glb, min, max, &options.levels)?
+    };
+    if extension == "fbx" {
+        return Ok(format!(
+            "{message} FBX 已转换为静态绑定姿态，动画和蒙皮未输出。"
+        ));
+    }
+    Ok(message)
 }
 
 fn write_single_tile(
@@ -689,7 +506,10 @@ fn write_single_tile(
     let half: Vec<_> = (0..3)
         .map(|i| ((high[i] as f64 - low[i] as f64) / 2.0).max(0.001))
         .collect();
-    let tileset = json!({"asset":{"version":"1.1"},"geometricError":0,"root":{"boundingVolume":{"box":[center[0],center[1],center[2],half[0],0,0,0,half[1],0,0,0,half[2]]},"geometricError":0,"refine":"REPLACE","content":{"uri":"model.glb"}}});
+    // The tileset-level error describes omitting the root entirely. A zero
+    // value makes Cesium skip traversal even when the root contains a model.
+    let tileset_error = (half.iter().map(|v| v * v).sum::<f64>().sqrt() * 16.0).max(1.0);
+    let tileset = json!({"asset":{"version":"1.1"},"geometricError":tileset_error,"root":{"boundingVolume":{"box":[center[0],center[1],center[2],half[0],0,0,0,half[1],0,0,0,half[2]]},"geometricError":0,"refine":"REPLACE","content":{"uri":"model.glb"}}});
     fs::create_dir_all(output).map_err(io_error)?;
     let model = output.join("model.glb");
     let manifest = output.join("tileset.json");
@@ -705,7 +525,7 @@ fn write_single_tile(
         serde_json::to_vec_pretty(&tileset).map_err(|e| e.to_string())?,
     )
     .map_err(io_error)?;
-    Ok("已生成本地坐标单瓦片 3D Tiles 1.1；尚未实现分层 LOD".into())
+    Ok("已生成本地坐标单瓦片 3D Tiles 1.1".into())
 }
 
 #[cfg(test)]
@@ -768,6 +588,7 @@ mod tests {
         let tileset: Value =
             serde_json::from_slice(&fs::read(output.join("tileset.json")).unwrap()).unwrap();
         assert_eq!(tileset["asset"]["version"], "1.1");
+        assert!(tileset["geometricError"].as_f64().unwrap() > 0.0);
         assert_eq!(tileset["root"]["content"]["uri"], "model.glb");
         assert_eq!(tileset["root"]["boundingVolume"]["box"][2], 1.0);
         // Deliberately keep cleanup restricted to the files created in this test.

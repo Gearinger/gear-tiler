@@ -32,6 +32,9 @@ jobs:
       - name: 构建桌面程序
         run: npm run tauri -- build --no-bundle --ci
 
+      - name: 验证矢量地图 Worker
+        run: node scripts/test-maplibre-worker.mjs
+
       - name: 构建切片 Worker
         run: cargo build --locked --release --manifest-path src-tauri/Cargo.toml --bin gear-tiler-worker
 

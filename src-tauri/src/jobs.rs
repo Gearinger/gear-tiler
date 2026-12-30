@@ -18,8 +18,18 @@ pub struct RasterTransparency {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LodLevel {
+    Box,
+    Sphere,
+    Percent { value: u8 },
+    Faces { value: usize },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MeshOptions {
+    pub levels: Vec<LodLevel>,
     pub obj_divisions: u8,
     pub obj_lods: u8,
     pub keep_textures: bool,
@@ -32,10 +42,11 @@ pub struct MeshOptions {
 impl Default for MeshOptions {
     fn default() -> Self {
         Self {
+            levels: Vec::new(),
             obj_divisions: 2,
             obj_lods: 3,
             keep_textures: true,
-            simplify: true,
+            simplify: false,
             draco: false,
             texture_compress: false,
             lod: false,
@@ -45,6 +56,18 @@ impl Default for MeshOptions {
 
 impl MeshOptions {
     pub fn validate(&self) -> Result<(), String> {
+        if self.levels.len() > 7 {
+            return Err("最多配置 7 个简化层及 1 个原始层".into());
+        }
+        for level in &self.levels {
+            match level {
+                LodLevel::Percent { value } if !(1..=99).contains(value) => {
+                    return Err("剩余面比例须为 1–99%".into())
+                }
+                LodLevel::Faces { value: 0 } => return Err("剩余面数须大于零".into()),
+                _ => {}
+            }
+        }
         if !(1..=5).contains(&self.obj_divisions) || !(1..=8).contains(&self.obj_lods) {
             return Err("OBJ 划分深度须在 1–5 之间，LOD 数量须在 1–8 之间。".into());
         }
@@ -74,6 +97,15 @@ pub struct JobSpec {
 impl JobSpec {
     pub fn validate(&self) -> Result<(), String> {
         crate::probe(&self.kind, Path::new(&self.input))?;
+        if self.kind == "pointcloud" && self.crs.as_deref() == Some("AUTO") {
+            crate::engines::point_crs::resolve(Path::new(&self.input), self.crs.as_deref())?;
+        }
+        if self.kind == "osgb"
+            && self.crs.is_none()
+            && !Path::new(&self.input).join("metadata.xml").is_file()
+        {
+            return Err("缺少 metadata.xml，请设置手动定位或选择本地坐标".into());
+        }
         if self.output.trim().is_empty() {
             return Err("请选择输出位置。".into());
         }
@@ -100,6 +132,9 @@ impl JobSpec {
                 return Err("模型切片参数仅适用于模型和 OSGB。".into());
             }
             options.validate()?;
+            if self.kind == "osgb" && !options.levels.is_empty() {
+                return Err("OSGB 使用源文件的层级".into());
+            }
         }
         if let Some(options) = &self.splat_options {
             if self.kind != "splat" {
@@ -303,7 +338,7 @@ impl Queue {
     fn spawn(&self, job: &Job) -> Result<Child, String> {
         let executable = std::env::current_exe()
             .map_err(|e| e.to_string())?
-            .with_file_name("gear-tiler-worker.exe");
+            .with_file_name(format!("gear-tiler-worker{}", std::env::consts::EXE_SUFFIX));
         if !executable.is_file() {
             return Err("切片 Worker 文件缺失。请完整解压便携包，或重新安装客户端。".into());
         }
@@ -326,16 +361,7 @@ impl Queue {
 }
 
 fn sqlite(path: &Path, script: &str) -> Result<String, String> {
-    let bundled = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name("gdal")
-        .join("sqlite3.exe");
-    let executable = if bundled.is_file() {
-        bundled
-    } else {
-        PathBuf::from("sqlite3.exe")
-    };
-    let mut child = crate::quiet_command(executable)
+    let mut child = crate::runtime::tool("sqlite3")
         .arg("-batch")
         .arg("-bail")
         .arg(path)

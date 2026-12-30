@@ -33,8 +33,6 @@ jobs:
             "$env:GEAR_GDAL_DIR\ogr2ogr.exe",
             "$env:GEAR_GDAL_DIR\gdalwarp.exe",
             "$env:GEAR_GDAL_DIR\sqlite3.exe",
-            "$env:GEAR_3DTILES_DIR\_3dtile.exe",
-            "$env:GEAR_OBJ2TILES_DIR\Obj2Tiles.exe",
             "$env:GEAR_WEBVIEW_INSTALLER"
           )
           foreach ($file in $required) {
@@ -50,7 +48,7 @@ jobs:
       - name: 构建离线安装包
         shell: pwsh
         run: |
-          ./scripts/package-windows.ps1 -GdalDirectory $env:GEAR_GDAL_DIR -TilesDirectory $env:GEAR_3DTILES_DIR -Obj2TilesDirectory $env:GEAR_OBJ2TILES_DIR -UseCachedNsis -WebViewInstaller $env:GEAR_WEBVIEW_INSTALLER
+          ./scripts/package-windows.ps1 -GdalDirectory $env:GEAR_GDAL_DIR -UseCachedNsis -WebViewInstaller $env:GEAR_WEBVIEW_INSTALLER
 
       - name: 上传安装包
         uses: actions/upload-artifact@v4
