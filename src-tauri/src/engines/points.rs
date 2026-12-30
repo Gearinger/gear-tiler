@@ -1,3 +1,5 @@
+#[path = "points/hierarchy.rs"]
+mod hierarchy;
 #[path = "splats.rs"]
 mod splats;
 
@@ -46,7 +48,7 @@ impl Bounds {
 struct Tiles<'a> {
     dir: &'a Path,
     points: Vec<Vertex>,
-    children: Vec<Value>,
+    children: Vec<hierarchy::Chunk>,
     bounds: Bounds,
     crs: Option<&'a str>,
     count: u64,
@@ -95,6 +97,7 @@ impl<'a> Tiles<'a> {
             vertex.color.hash(&mut hasher);
         }
         let digest = hasher.finish();
+        let samples = hierarchy::sample(&self.points);
         let tile = if let Some(tile) = load_checkpoint(self.dir, &name, digest) {
             tile
         } else {
@@ -102,7 +105,7 @@ impl<'a> Tiles<'a> {
             save_checkpoint(self.dir, &name, digest, &tile)?;
             tile
         };
-        self.children.push(tile);
+        self.children.push(hierarchy::Chunk::new(tile, samples));
         println!(
             "点云已完成 {} 个分块，已读取 {} 个点",
             self.children.len(),
@@ -464,22 +467,20 @@ pub fn run_with_splat_options(
     if tiles.count == 0 {
         return Err("点云没有顶点".into());
     }
-    let error = (0..3)
-        .map(|i| tiles.bounds.max[i] - tiles.bounds.min[i])
-        .fold(0., f64::max)
-        .max(1.);
-    let mut document = json!({"asset":{"version":"1.1"},"geometricError":error,"root":{"boundingVolume":{"box":tiles.bounds.tile_box()},"geometricError":error,"refine":"ADD","children":tiles.children}});
+    let chunk_count = tiles.children.len();
+    let root = hierarchy::root(output, tiles.bounds, tiles.children).map_err(|e| e.to_string())?;
+    let mut document = json!({
+        "asset":{"version":"1.1"}, "geometricError":root["geometricError"], "root":root
+    });
     if let Some(matrix) = placement {
         apply_placement(&mut document, matrix);
     }
-    let data = serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?;
-    fs::write(output.join("tileset.json"), data).map_err(|e| e.to_string())?;
-    clear_checkpoints(output, "points", tiles.children.len())?;
-    Ok(format!(
-        "输出 {} 个点，{} 个 GLB 瓦片",
-        tiles.count,
-        tiles.children.len()
-    ))
+    let file = File::create(output.join("tileset.json")).map_err(|e| e.to_string())?;
+    let mut file = io::BufWriter::new(file);
+    serde_json::to_writer(&mut file, &document).map_err(|e| e.to_string())?;
+    file.flush().map_err(|e| e.to_string())?;
+    clear_checkpoints(output, "points", chunk_count)?;
+    Ok(format!("输出 {} 个点，{} 个分块", tiles.count, chunk_count))
 }
 #[cfg(test)]
 mod tests {
@@ -502,7 +503,7 @@ mod tests {
             count: 1,
         };
         writer.flush().unwrap();
-        let first = writer.children[0].clone();
+        let first = writer.children[0].tile.clone();
         let file = directory.join("points-0.glb");
         let time = fs::metadata(&file).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -515,7 +516,7 @@ mod tests {
             count: 1,
         };
         resumed.flush().unwrap();
-        assert_eq!(resumed.children[0], first);
+        assert_eq!(resumed.children[0].tile, first);
         assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), time);
         fs::write(&file, b"glTF").unwrap();
         resumed.children.clear();
